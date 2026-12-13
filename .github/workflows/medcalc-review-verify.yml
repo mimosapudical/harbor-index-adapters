@@ -1,0 +1,140 @@
+name: MedCalc review hardening verification
+
+on:
+  push:
+    branches: [verify/medcalc-hardening-20261213-r01]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  focused-and-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: f8b309f2ba66ed6fa8955e6de4ae620e121fba23
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Structural contract and diff
+        run: |
+          set -euxo pipefail
+          git diff --check 6338cbc8d3b3c563dcacc97926ad5493f6479019 f8b309f2ba66ed6fa8955e6de4ae620e121fba23
+          python -m unittest discover -s scripts/tests -v
+          python scripts/validate_adapter.py medcalc-bench-verified --json-output audit_r01_20261213_contract.json
+      - name: Reproduce regression on pre-fix commit
+        run: |
+          set -euxo pipefail
+          git worktree add --detach "$RUNNER_TEMP/medcalc-before" 6338cbc8d3b3c563dcacc97926ad5493f6479019
+          cp src/medcalc-bench-verified/tests/test_verifier_errors.py "$RUNNER_TEMP/medcalc-before/src/medcalc-bench-verified/tests/"
+          cd "$RUNNER_TEMP/medcalc-before/src/medcalc-bench-verified"
+          if python -m unittest discover -s tests -p test_verifier_errors.py -v > "$GITHUB_WORKSPACE/audit_r01_20261213_baseline.log" 2>&1; then
+            echo 'Expected baseline regression failure' >&2
+            exit 1
+          fi
+      - name: Focused verifier regressions
+        working-directory: src/medcalc-bench-verified
+        run: |
+          set -euxo pipefail
+          python -m unittest discover -s tests -p test_verifier_errors.py -v 2>&1 | tee "$GITHUB_WORKSPACE/audit_r01_20261213_focused.log"
+          bash -n scripts/smoke_native.sh src/medcalc_bench_verified/task-template/tests/test.sh
+      - name: Locked runtime and full adapter unit suite
+        working-directory: src/medcalc-bench-verified
+        run: |
+          set -euxo pipefail
+          python -m pip install uv
+          uv sync --locked
+          uv run --locked python -m unittest discover -s tests -v 2>&1 | tee "$GITHUB_WORKSPACE/audit_r01_20261213_unit.log"
+      - name: Compare all generated tasks to the prior revision
+        working-directory: src/medcalc-bench-verified
+        run: |
+          set -euxo pipefail
+          old="$RUNNER_TEMP/medcalc-before/src/medcalc-bench-verified"
+          PYTHONPATH="$old/src" python -m medcalc_bench_verified.main --output-dir "$RUNNER_TEMP/medcalc-old-tasks"
+          uv run --locked medcalc-bench-verified --output-dir "$RUNNER_TEMP/medcalc-new-tasks"
+          python - <<'PY'
+          import os, pathlib, hashlib, json
+          root = pathlib.Path(os.environ["RUNNER_TEMP"])
+          def manifest(path):
+              return {p.relative_to(path).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+                      for p in path.rglob("*") if p.is_file()}
+          before = manifest(root/"medcalc-old-tasks")
+          after = manifest(root/"medcalc-new-tasks")
+          assert before.keys() == after.keys()
+          ids = {k.split("/",1)[0] for k in before}
+          assert len(ids) == 1100
+          changed = {k for k in before if before[k] != after[k]}
+          expected = {f"{case}/{file}" for case in ids for file in (
+              "instruction.md", "environment/Dockerfile", "tests/Dockerfile",
+              "tests/grade.py", "tests/test.sh")}
+          assert changed == expected, (sorted(changed-expected)[:20], sorted(expected-changed)[:20])
+          report = {"cases":len(ids),"files":len(before),"intended_changed_files":len(changed),
+                    "unexpected_changed_files":0}
+          out=pathlib.Path(os.environ["GITHUB_WORKSPACE"])/"audit_r01_20261213_generated.json"
+          out.write_text(json.dumps(report,indent=2))
+          print(report)
+          PY
+      - name: Keyless native and oracle/Nop Docker smoke
+        working-directory: src/medcalc-bench-verified
+        run: |
+          set -euxo pipefail
+          bash scripts/smoke_native.sh "$RUNNER_TEMP/medcalc-native-smoke" 2>&1 | tee "$GITHUB_WORKSPACE/audit_r01_20261213_native.log"
+          uv run --locked medcalc-bench-verified --output-dir "$RUNNER_TEMP/medcalc-reference" --limit 3
+          for agent in oracle nop; do
+            uv run --locked harbor run -p "$RUNNER_TEMP/medcalc-reference" -a "$agent" -n 2 --max-retries 0 --jobs-dir "$RUNNER_TEMP/medcalc-reference-jobs" --job-name "$agent"
+            reward=0
+            if [ "$agent" = oracle ]; then reward=1; fi
+            uv run --locked python scripts/assert_job.py "$RUNNER_TEMP/medcalc-reference-jobs/$agent" --expected-count 3 --reward "$reward"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: audit_r01_20261213
+          path: |
+            audit_r01_20261213_*
+            ${{ runner.temp }}/medcalc-native-smoke/jobs
+            ${{ runner.temp }}/medcalc-reference-jobs
+          if-no-files-found: warn
+
+  full-reference:
+    needs: focused-and-smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: f8b309f2ba66ed6fa8955e6de4ae620e121fba23
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Keyless full reference shard
+        working-directory: src/medcalc-bench-verified
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -euxo pipefail
+          python -m pip install uv
+          uv sync --locked
+          uv run --locked medcalc-bench-verified --output-dir "$RUNNER_TEMP/tasks" --shard-count 11 --shard-index "$SHARD"
+          for agent in oracle nop; do
+            uv run --locked harbor run -p "$RUNNER_TEMP/tasks" -a "$agent" -n 4 --max-retries 0 --jobs-dir "$RUNNER_TEMP/reference-jobs" --job-name "$agent"
+            reward=0
+            if [ "$agent" = oracle ]; then reward=1; fi
+            uv run --locked python scripts/assert_job.py "$RUNNER_TEMP/reference-jobs/$agent" --expected-count 100 --reward "$reward"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: audit_r01_20261213_reference_${{ matrix.shard }}
+          path: ${{ runner.temp }}/reference-jobs
+          if-no-files-found: warn
