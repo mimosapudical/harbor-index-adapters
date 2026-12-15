@@ -1,0 +1,49 @@
+name: MedCalc agent network smoke
+on:
+  push:
+    branches: [verify/medcalc-agent-network-20261215-r01]
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - working-directory: src/medcalc-bench-verified
+        run: |
+          set -euo pipefail
+          python -m pip install uv
+          uv sync --locked
+          bash scripts/smoke_native.sh "$RUNNER_TEMP/native"
+          uv run --locked medcalc-bench-verified --output-dir "$RUNNER_TEMP/cases" --limit 1
+          for agent in oracle nop; do
+            uv run --locked harbor run -p "$RUNNER_TEMP/cases" -a "$agent" --max-retries 0 --jobs-dir "$RUNNER_TEMP/jobs" --job-name "$agent"
+            reward=0
+            if [[ $agent == oracle ]]; then reward=1; fi
+            uv run --locked python scripts/assert_job.py "$RUNNER_TEMP/jobs/$agent" --expected-count 1 --reward "$reward"
+          done
+      - name: Standard Codex CLI with local model protocol fixture
+        working-directory: src/medcalc-bench-verified
+        run: |
+          set -euo pipefail
+          gateway=$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')
+          python "$GITHUB_WORKSPACE/.github/medcalc_model_fixture.py" "$gateway" > "$RUNNER_TEMP/model.log" 2>&1 &
+          trap 'kill $! 2>/dev/null || true' EXIT
+          export OPENAI_API_KEY=local-test-only
+          export OPENAI_BASE_URL="http://$gateway:8765/v1"
+          uv run --locked harbor run -p "$RUNNER_TEMP/cases" -a codex -m openai/gpt-5 --agent-env "OPENAI_BASE_URL=$OPENAI_BASE_URL" --allow-agent-host "$gateway" --max-retries 0 --jobs-dir "$RUNNER_TEMP/jobs" --job-name codex
+          cat "$RUNNER_TEMP/model.log"
+          uv run --locked python scripts/assert_job.py "$RUNNER_TEMP/jobs/codex" --expected-count 1 --reward 0
+          grep -q 'model response resp_2' "$RUNNER_TEMP/model.log"
+          test "$(cat "$RUNNER_TEMP"/jobs/codex/*/artifacts/answer.txt)" = network-smoke
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: medcalc-network-smoke
+          path: |
+            ${{ runner.temp }}/jobs
+            ${{ runner.temp }}/model.log
