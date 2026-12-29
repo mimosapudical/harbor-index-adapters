@@ -1,0 +1,48 @@
+{
+  "qwen3-4b": {
+    "case-1077": {
+      "route": "qwen3-4b",
+      "model": "qwen3:4b-instruct-2507-q4_K_M",
+      "case": "case-1077",
+      "reward": 1.0,
+      "answer_collected": true
+    },
+    "case-19": {
+      "route": "qwen3-4b",
+      "model": "qwen3:4b-instruct-2507-q4_K_M",
+      "case": "case-19",
+      "reward": 0.0,
+      "answer_collected": true
+    },
+    "case-202": {
+      "route": "qwen3-4b",
+      "model": "qwen3:4b-instruct-2507-q4_K_M",
+      "case": "case-202",
+      "reward": 0.0,
+      "answer_collected": true
+    }
+  },
+  "qwen25-1p5b": {
+    "case-1077": {
+      "route": "qwen25-1p5b",
+      "model": "qwen2.5-coder:1.5b",
+      "case": "case-1077",
+      "reward": 0.0,
+      "answer_collected": false
+    },
+    "case-202": {
+      "route": "qwen25-1p5b",
+      "model": "qwen2.5-coder:1.5b",
+      "case": "case-202",
+      "reward": 0.0,
+      "answer_collected": false
+    },
+    "case-19": {
+      "route": "qwen25-1p5b",
+      "model": "qwen2.5-coder:1.5b",
+      "case": "case-19",
+      "reward": 0.0,
+      "answer_collected": false
+    }
+  }
+}
